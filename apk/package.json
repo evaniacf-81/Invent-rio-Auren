@@ -1,0 +1,20 @@
+{
+  "name": "inventario-auren-android",
+  "private": true,
+  "description": "Empacota o app de invent\u00e1rio (index.html) como aplicativo Android (APK) com Capacitor",
+  "scripts": {
+    "www": "node montar-www.mjs",
+    "android": "node montar-www.mjs && npx cap add android && node configurar-android.mjs && npx cap sync android"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.4.0",
+    "@capacitor/cli": "^7.4.0",
+    "@capacitor/core": "^7.4.0",
+    "@capacitor/filesystem": "^7.1.0",
+    "@capacitor/share": "^7.0.0",
+    "@supabase/supabase-js": "2.45.4",
+    "exceljs": "4.4.0",
+    "html5-qrcode": "2.3.8",
+    "xlsx": "0.18.5"
+  }
+}

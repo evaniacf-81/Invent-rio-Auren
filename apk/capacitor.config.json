@@ -1,0 +1,9 @@
+{
+  "appId": "br.com.aurenenergia.inventario",
+  "appName": "Inventário Auren",
+  "webDir": "www",
+  "android": {
+    "adjustMarginsForEdgeToEdge": "force",
+    "allowMixedContent": false
+  }
+}
