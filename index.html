@@ -379,8 +379,24 @@ class SupaStore {
   async login(email, senha) { const { error } = await this.sb.auth.signInWithPassword({ email, password: senha }); if (error) throw new Error(traduzErro(error.message)); return this.session(); }
   async signup(nome, email, senha) { const { error } = await this.sb.auth.signUp({ email, password: senha, options: { data: { nome } } }); if (error) throw new Error(traduzErro(error.message)); }
   async logout() { await this.sb.auth.signOut(); }
-  async listUsers() { const { data, error } = await this.sb.from("perfis").select("*").order("nome"); if (error) throw error; return data; }
-  async updateUser(id, patch) { const { error } = await this.sb.from("perfis").update(patch).eq("id", id); if (error) throw error; }
+  async listUsers() {
+    const { data, error } = await this.sb.from("perfis").select("*").order("nome"); if (error) throw error;
+    const { data: pre, error: e2 } = await this.sb.from("equipe_previa").select("*").order("nome"); if (e2) throw e2;
+    return data.concat((pre || []).map(p => ({ id: "previa:" + p.email, nome: p.nome, email: p.email, papel: p.papel, ativo: false, previo: true })));
+  }
+  async updateUser(id, patch) {
+    if (String(id).startsWith("previa:")) { const { error } = await this.sb.from("equipe_previa").update({ papel: patch.papel }).eq("email", id.slice(7)); if (error) throw error; return; }
+    const { error } = await this.sb.from("perfis").update(patch).eq("id", id); if (error) throw error;
+  }
+  async addUser(nome, email, papel) { // pré-cadastro: a pessoa entra liberada ao fazer o "Primeiro acesso" com este e-mail
+    email = (email || "").trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error("Informe o e-mail que a pessoa vai usar no Primeiro acesso.");
+    const { data: ja } = await this.sb.from("perfis").select("id").eq("email", email).maybeSingle();
+    if (ja) { await this.updateUser(ja.id, { papel, ativo: true }); return { nome, email, papel }; }
+    const { error } = await this.sb.from("equipe_previa").upsert({ email, nome, papel, incluido_por: App.user ? App.user.nome : null });
+    if (error) throw error; return { nome, email, papel };
+  }
+  async removePrevio(email) { const { error } = await this.sb.from("equipe_previa").delete().eq("email", email); if (error) throw error; }
   async listInventarios() { const { data, error } = await this.sb.from("inventarios").select("*").order("criado_em", { ascending: false }); if (error) throw error; return data; }
   async saveInventario(inv) { const { error } = await this.sb.from("inventarios").upsert(inv); if (error) throw error; return inv; }
   async listMateriais(centro, deposito) { const cs = centro == null ? null : [].concat(centro); return this.all(() => { let q = this.sb.from("materiais").select("*").order("material"); if (cs) q = cs.length === 1 ? q.eq("centro", cs[0]) : q.in("centro", cs); if (deposito) q = q.eq("deposito", deposito); return q; }); }
@@ -1054,33 +1070,33 @@ const App = {
 
   async adminUsers(box) {
     const us = await this.store.listUsers();
-    const pend = us.filter(u => !u.ativo);
+    const pend = us.filter(u => !u.ativo && !u.previo);
     if (pend.length) box.append(el("div", { class: "alert a-warn", text: `${pend.length} usuário(s) aguardando aprovação.` }));
-    if (!this.store.demo) box.append(el("div", { class: "card", style: "margin:8px 0" },
-      el("h3", { text: "Incluir novo contador" }),
-      el("p", { class: "note", text: "Peça para a pessoa abrir o aplicativo e tocar em “Primeiro acesso” com o e-mail da Auren. Ela aparece aqui como “Aguardando”: escolha o perfil e toque em Aprovar. Só usuários aprovados conseguem contar." })));
-    else {
+    if (this.user.papel === "admin") {
+      const demo = this.store.demo;
       const nome = el("input", { placeholder: "Nome completo" });
-      const email = el("input", { type: "email", placeholder: "E-mail (opcional)" });
+      const email = el("input", { type: "email", placeholder: demo ? "E-mail (opcional)" : "nome.sobrenome@aurenenergia.com.br", autocomplete: "off" });
       const papelN = el("select", {}, el("option", { value: "contador", text: "Contador" }), el("option", { value: "consulta", text: "Consulta (gestor)" }), el("option", { value: "admin", text: "Administrador" }));
       const add = el("button", { class: "btn-p", style: "margin-top:12px" }, "＋ Incluir");
       add.onclick = async () => {
         if (!nome.value.trim()) return toast("Informe o nome.");
-        try { const u = await this.store.addUser(nome.value.trim(), email.value.trim(), papelN.value); await this.store.log(this.user, "incluir_usuario", `${u.nome} (${PAPEL[u.papel]})`); toast(u.nome + " incluído(a)"); this.render(); }
-        catch (e) { toast(e.message); }
+        add.disabled = true;
+        try { const u = await this.store.addUser(nome.value.trim(), email.value.trim(), papelN.value); await this.store.log(this.user, "incluir_usuario", `${u.nome} (${PAPEL[u.papel]})${u.email ? " · " + u.email : ""}`); toast(u.nome + " incluído(a)"); this.render(); }
+        catch (e) { toast(e.message); add.disabled = false; }
       };
       box.append(el("div", { class: "card", style: "margin:8px 0" },
         el("h3", { text: "Incluir novo contador" }),
-        el("p", { class: "note", text: "A pessoa incluída aqui já entra liberada, com o perfil escolhido. Para tirar o acesso, toque em Bloquear." }),
+        el("p", { class: "note", text: demo ? "A pessoa incluída aqui já entra liberada, com o perfil escolhido. Para tirar o acesso, toque em Bloquear."
+          : "A pessoa entra liberada, com o perfil escolhido, quando fizer o “Primeiro acesso” com este e-mail. Quem se cadastrar sem estar na lista fica “Aguardando” até um administrador tocar em Aprovar." }),
         el("label", { text: "NOME" }), nome, el("label", { text: "E-MAIL" }), email, el("label", { text: "PERFIL" }), papelN, add));
     }
     us.sort((a, b) => Number(a.ativo) - Number(b.ativo)).forEach(u => {
       const papel = el("select", { style: "width:auto;padding:8px;font-size:13px", disabled: u.id === this.user.id, onchange: async e => { await this.store.updateUser(u.id, { papel: e.target.value }); await this.store.log(this.user, "alterar_papel", `${u.email} → ${e.target.value}`); toast("Perfil atualizado"); } },
         el("option", { value: "contador", selected: u.papel === "contador", text: "Contador" }), el("option", { value: "consulta", selected: u.papel === "consulta", text: "Consulta" }), el("option", { value: "admin", selected: u.papel === "admin", text: "Administrador" }));
       box.append(el("div", { class: "row" },
-        el("div", {}, el("div", { class: "t", text: u.nome || "(sem nome)" }), el("div", { class: "s", text: u.email || "" }), el("div", { style: "margin-top:6px" }, el("span", { class: "chip " + (u.ativo ? "c-ok" : "c-warn") }, u.ativo ? "Ativo" : "Aguardando"))),
+        el("div", {}, el("div", { class: "t", text: u.nome || "(sem nome)" }), el("div", { class: "s", text: u.email || "" }), el("div", { style: "margin-top:6px" }, el("span", { class: "chip " + (u.previo ? "c-info" : u.ativo ? "c-ok" : "c-warn") }, u.previo ? "Pré-cadastrado · falta o 1º acesso" : u.ativo ? "Ativo" : "Aguardando"))),
         el("div", { style: "display:flex;flex-direction:column;gap:6px;align-items:flex-end" }, papel,
-          u.id === this.user.id ? "" : el("button", { class: (u.ativo ? "btn-r" : "btn-p") + " btn-sm", onclick: async () => { await this.store.updateUser(u.id, { ativo: !u.ativo }); await this.store.log(this.user, u.ativo ? "bloquear_usuario" : "aprovar_usuario", u.email); this.render(); } }, u.ativo ? "Bloquear" : "Aprovar"))));
+          u.id === this.user.id ? "" : u.previo ? el("button", { class: "btn-r btn-sm", onclick: async () => { if (!await confirma(`Remover o pré-cadastro de ${u.nome}?`)) return; await this.store.removePrevio(u.email); await this.store.log(this.user, "remover_precadastro", u.email); this.render(); } }, "Remover") : el("button", { class: (u.ativo ? "btn-r" : "btn-p") + " btn-sm", onclick: async () => { await this.store.updateUser(u.id, { ativo: !u.ativo }); await this.store.log(this.user, u.ativo ? "bloquear_usuario" : "aprovar_usuario", u.email); this.render(); } }, u.ativo ? "Bloquear" : "Aprovar"))));
     });
   },
 
