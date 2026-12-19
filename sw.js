@@ -1,7 +1,7 @@
 /* Service worker: guarda o app no aparelho para abrir mesmo sem sinal */
-const CACHE = "inventario-auren-v2";
+const CACHE = "inventario-auren-v3";
 const ARQUIVOS = [
-  "./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png",
+  "./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png",
   "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js",
   "https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js",
   "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js",
