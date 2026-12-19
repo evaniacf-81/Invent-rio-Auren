@@ -4,7 +4,10 @@
 -- cole este arquivo inteiro e toque em Run. Pode rodar de novo sem perder dados.
 --
 -- Quem entra no aplicativo:
---  • A PRIMEIRA pessoa que fizer o "Primeiro acesso" vira administradora e já entra liberada.
+--  • Se não houver nenhum administrador cadastrado nem pré-cadastrado, a PRIMEIRA pessoa que fizer
+--    o "Primeiro acesso" vira administradora.
+--  • Para já deixar a equipe pronta, rode depois deste arquivo o bloco de pré-cadastro (e-mail, nome, perfil)
+--    no mesmo SQL Editor. Os e-mails não ficam neste repositório, que é público.
 --  • Quem o administrador pré-cadastrar (aba Usuários › Incluir novo contador, com o e-mail)
 --    entra liberado, com o perfil escolhido, ao fazer o "Primeiro acesso" com esse e-mail.
 --  • Qualquer outra pessoa fica "Aguardando" até um administrador tocar em Aprovar.
@@ -142,7 +145,8 @@ declare
   primeiro boolean;
 begin
   select * into pre from public.equipe_previa where lower(email) = lower(new.email);
-  select not exists (select 1 from public.perfis where papel = 'admin') into primeiro;
+  select not exists (select 1 from public.perfis where papel = 'admin')
+     and not exists (select 1 from public.equipe_previa where papel = 'admin') into primeiro;
   insert into public.perfis (id, nome, email, papel, ativo)
   values (
     new.id,
