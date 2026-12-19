@@ -183,7 +183,49 @@ const infoC = c => CENTROS[c] || {};
 const nomeC = c => infoC(c).e ? `${c} — ${infoC(c).e}` : c;
 const chave = (centro, dep, mat) => `${centro || ""}|${dep || ""}|${String(mat || "").trim().replace(/^0+(?=\d)/, "")}`;
 const centrosDoInv = inv => (inv.centros && inv.centros.length) ? inv.centros : [inv.centro];
-const rotuloInv = inv => { const cs = centrosDoInv(inv); return cs.length > 1 ? `Complexo ${inv.complexo || infoC(cs[0]).x || ""} · ${cs.length} centros` : `${nomeC(cs[0])}${infoC(cs[0]).x ? " · " + infoC(cs[0]).x : ""}`; };
+/* Inventário cíclico por lista: usa os itens do documento e completa com a base MB52 (saldo, valor, descrição) */
+function mesclarLista(itens, base) {
+  const idx = {}; base.forEach(m => { idx[chave(m.centro, m.deposito, m.material)] = m; (idx["*" + m.centro + "|" + normCode(m.material)] = idx["*" + m.centro + "|" + normCode(m.material)] || m); });
+  return itens.map(it => {
+    const b = idx[chave(it.centro, it.deposito, it.material)] || idx["*" + it.centro + "|" + normCode(it.material)] || {};
+    const saldo = it.saldo != null ? it.saldo : (b.saldo != null ? b.saldo : null);
+    const valor = it.valor != null ? it.valor : (it.saldo != null && b.saldo ? (b.valor / b.saldo) * it.saldo : (b.valor != null ? b.valor : null));
+    return { ...b, ...it, descricao: it.descricao || b.descricao || "", um: it.um || b.um || "", saldo, valor, localizacao: b.localizacao || null, ean: b.ean || null, cod_ant: it.cod_ant || b.cod_ant || null };
+  });
+}
+/* Lê a lista do inventário: formulário de contagem da Auren ou exportação MI03/MI21/MI24 */
+function lerListaInventario(wb) {
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: null, raw: true });
+  const N = v => String(v == null ? "" : v).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+  let docSap = null;
+  rows.slice(0, 15).forEach(r => r.forEach((v, j) => { if (!docSap && /doc\.? ?(de )?inventario/.test(N(v))) { const nx = r.slice(j + 1).find(x => x != null && String(x).trim() !== ""); if (nx != null && /\d{6,}/.test(String(nx))) docSap = String(nx).trim(); } }));
+  let h = -1;
+  for (let i = 0; i < Math.min(rows.length, 40); i++) { const t = rows[i].map(N); if (t.some(x => x === "material" || x === "codigo auren" || x === "cod. material" || x === "codigo")) { h = i; break; } }
+  if (h < 0) throw new Error("Não achei a linha de cabeçalho (coluna Material ou Código Auren).");
+  const H = rows[h].map(N);
+  const col = (...ns) => { for (const n of ns) { const j = H.findIndex(x => x === n); if (j >= 0) return j; } for (const n of ns) { const j = H.findIndex(x => x.startsWith(n)); if (j >= 0) return j; } return -1; };
+  const cMat = col("material", "codigo auren", "cod. material", "codigo"), cDesc = col("descricao do material", "texto breve material", "texto breve de material", "texto breve", "descricao");
+  const cCen = col("centro"), cDep = col("dep.", "dep", "deposito"), cUm = col("um", "um basica", "unidade"), cCur = col("curva");
+  const cPos = col("item", "pos.", "pos", "posicao"), cDoc = col("documento de inventario", "documento inventario", "doc.inventario", "doc. inventario", "doc inventario");
+  const cQtd = col("estoque contabil", "qtd.contabil", "qtd. contabil", "quantidade contabil", "estoque teorico", "saldo contabil", "qtd contabil");
+  const cAnt = col("cod. ant.", "cod. ant", "cod ant", "codigo antigo");
+  const itens = []; let trocados = 0;
+  for (let i = h + 1; i < rows.length; i++) {
+    const r = rows[i]; const mat = cMat >= 0 ? r[cMat] : null;
+    if (mat == null || !/\d/.test(String(mat)) || /data:|nome:|assinatura/i.test(String(r.join(" ")))) continue;
+    let centro = cCen >= 0 && r[cCen] != null ? String(r[cCen]).trim() : "", dep = cDep >= 0 && r[cDep] != null ? String(r[cDep]).trim() : "";
+    if (/^\d+$/.test(centro) && /^[A-Z]{1,2}\d{2,3}$/i.test(dep)) { [centro, dep] = [dep, centro]; trocados++; }   // modelo com Centro/Dep. invertidos
+    let pos = cPos >= 0 ? r[cPos] : null; if (pos == null && typeof r[0] === "number" && cMat !== 0) pos = r[0];
+    let um = cUm >= 0 && r[cUm] != null ? String(r[cUm]).trim() : ""; const curva = cCur >= 0 && r[cCur] != null ? String(r[cCur]).trim().toUpperCase() : "";
+    if (um && um.length === 1 && um === curva) um = "";   // UM preenchida com a curva por engano
+    itens.push({ pos: pos != null ? Number(pos) || String(pos) : itens.length + 1, doc: cDoc >= 0 && r[cDoc] != null ? String(r[cDoc]).trim() : docSap, centro: centro.toUpperCase(), deposito: dep, material: normCode(mat), descricao: cDesc >= 0 && r[cDesc] != null ? String(r[cDesc]).trim() : "", um, curva: curva || null, saldo: cQtd >= 0 && r[cQtd] != null && r[cQtd] !== "" ? Number(r[cQtd]) : null, cod_ant: cAnt >= 0 && r[cAnt] != null ? String(r[cAnt]).trim() : null });
+  }
+  if (!itens.length) throw new Error("Nenhum item encontrado abaixo do cabeçalho.");
+  if (!docSap) docSap = itens.find(x => x.doc)?.doc || null;
+  return { itens, docSap, trocados };
+}
+const rotuloInv = inv => { const cs = centrosDoInv(inv); return (inv.itens && inv.itens.length ? `Cíclico · ${inv.itens.length} itens · ` : "") + (cs.length > 1 ? `Complexo ${inv.complexo || infoC(cs[0]).x || ""} · ${cs.length} centros` : `${nomeC(cs[0])}${infoC(cs[0]).x ? " · " + infoC(cs[0]).x : ""}`); };
 /* ============================== utilidades ============================== */
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -294,6 +336,8 @@ class LocalStore {
   async listContagens(invId) { return lsGet("inv_contagens", []).filter(c => c.inventario_id === invId); }
   async addContagem(c) { const a = lsGet("inv_contagens", []); if (!a.find(x => x.id === c.id)) a.push(c); lsSet("inv_contagens", a); }
   async anularContagem(id, motivo, user) { const a = lsGet("inv_contagens", []); const c = a.find(x => x.id === id); if (c) { c.anulada = true; c.motivo_anulacao = motivo; c.anulada_por = user.nome; c.anulada_em = new Date().toISOString(); } lsSet("inv_contagens", a); }
+  async listAssinaturas(invId) { return lsGet("inv_assin", []).filter(a => a.inventario_id === invId); }
+  async addAssinatura(a) { const x = lsGet("inv_assin", []); x.push(a); if (!lsSet("inv_assin", x)) throw new Error("Memória do aparelho cheia."); }
   async log(user, acao, detalhe) { const a = lsGet("inv_auditoria", []); a.push({ id: uid(), ts: new Date().toISOString(), usuario_nome: user ? user.nome : "-", acao, detalhe }); lsSet("inv_auditoria", a.slice(-3000)); }
   async listAuditoria() { return lsGet("inv_auditoria", []).slice().reverse(); }
 }
@@ -332,6 +376,8 @@ class SupaStore {
   async listContagens(invId) { return this.all(() => this.sb.from("contagens").select("*").eq("inventario_id", invId).order("lido_em")); }
   async addContagem(c) { const { sync, ...row } = c; const { error } = await this.sb.from("contagens").upsert(row, { onConflict: "id", ignoreDuplicates: true }); if (error) throw error; }
   async anularContagem(id, motivo, user) { const { error } = await this.sb.from("contagens").update({ anulada: true, motivo_anulacao: motivo, anulada_por: user.nome, anulada_em: new Date().toISOString() }).eq("id", id); if (error) throw error; }
+  async listAssinaturas(invId) { const { data, error } = await this.sb.from("assinaturas").select("*").eq("inventario_id", invId).order("assinado_em"); if (error) throw error; return data; }
+  async addAssinatura(a) { const { error } = await this.sb.from("assinaturas").insert(a); if (error) throw error; }
   async log(user, acao, detalhe) { try { await this.sb.from("auditoria").insert({ usuario_id: user ? user.id : null, usuario_nome: user ? user.nome : "-", acao, detalhe }); } catch (_) {} }
   async listAuditoria() { const { data, error } = await this.sb.from("auditoria").select("*").order("ts", { ascending: false }).limit(2000); if (error) throw error; return data; }
 }
@@ -375,10 +421,12 @@ function consolidar(inv, materiais, contagens) {
     else { p.r1 = (p.r1 || 0) + Number(c.quantidade); p.users1.add(c.usuario_id); }
   });
   const itens = Object.values(por).map(p => {
+    const semSaldo = p.m.saldo == null || p.m.saldo === "";
     const saldo = Number(p.m.saldo) || 0, vt = Number(p.m.valor) || 0;
     const unit = saldo ? vt / saldo : 0;
     let status, final = null;
     if (p.r1 == null) status = "nao_contado";
+    else if (semSaldo) { status = "sem_saldo"; final = p.r2 != null ? p.r2 : p.r1; }
     else {
       const dif1 = p.r1 - saldo;
       const dentro = Math.abs(dif1) <= tol * Math.abs(saldo) + 1e-9;
@@ -386,10 +434,10 @@ function consolidar(inv, materiais, contagens) {
       else if (p.r2 == null) { status = "recontar"; }
       else { final = p.r2; const d2 = p.r2 - saldo; status = Math.abs(d2) <= tol * Math.abs(saldo) + 1e-9 ? (d2 === 0 ? "ok" : "ok_tol") : "divergente"; }
     }
-    const dif = final == null ? null : final - saldo;
+    const dif = final == null || semSaldo ? null : final - saldo;
     return { ...p.m, k: chave(p.m.centro, p.m.deposito, p.m.material), unit, r1: p.r1, r2: p.r2, final, dif, difValor: dif == null ? null : dif * unit, status, users1: [...p.users1], users2: [...p.users2], linhas: p.linhas.length };
   });
-  const contados = itens.filter(i => i.final != null);
+  const contados = itens.filter(i => i.final != null && i.status !== "sem_saldo");
   const okN = contados.filter(i => i.status === "ok" || i.status === "ok_tol").length;
   const valorSis = contados.reduce((s, i) => s + (Number(i.valor) || 0), 0);
   const valorAbs = contados.reduce((s, i) => s + Math.abs(i.difValor || 0), 0);
@@ -399,7 +447,7 @@ function consolidar(inv, materiais, contagens) {
     kpi: {
       total: itens.length,
       contados: itens.filter(i => i.r1 != null).length,
-      finalizados: contados.length,
+      finalizados: itens.filter(i => i.final != null).length,
       recontar: itens.filter(i => i.status === "recontar").length,
       divergentes: itens.filter(i => i.status === "divergente").length,
       naoContados: itens.filter(i => i.status === "nao_contado").length,
@@ -411,10 +459,11 @@ function consolidar(inv, materiais, contagens) {
     }
   };
 }
+const OBS_RAPIDAS = ["Separado para instalação", "Aguardando entrada de NF", "Avariado", "Em uso / emprestado", "Sem etiqueta", "Em trânsito"];
 const PAPEL = { admin: "Administrador", contador: "Contador", consulta: "Consulta (gestor)" };
 const STATUS = {
   ok: ["Conforme", "c-ok"], ok_tol: ["Na tolerância", "c-ok"], recontar: ["Recontar", "c-warn"],
-  divergente: ["Divergente", "c-risk"], nao_contado: ["Não contado", "c-mut"]
+  divergente: ["Divergente", "c-risk"], nao_contado: ["Não contado", "c-mut"], sem_saldo: ["Contado (sem saldo)", "c-info"]
 };
 
 /* ============================== aplicação ============================== */
@@ -442,15 +491,20 @@ const App = {
   },
   async logout() { await this.store.log(this.user, "logout", ""); await this.store.logout(); this.user = null; this.inv = null; this.render(); },
 
-  render() {
-    const m = $("#app"); m.innerHTML = "";
+  _rt: 0,
+  async render() {
+    // monta a tela fora do documento e só troca no fim: evita telas misturadas quando a pessoa toca em outra aba antes de carregar
+    const tok = ++this._rt, m = el("div");
     $("#btnSair").classList.toggle("hide", !this.user);
-    if (!this.user) return this.renderLogin(m);
-    if (!this.user.ativo) return this.renderPendente(m);
-    $("#hdrSub").textContent = `${this.user.nome} · ${PAPEL[this.user.papel] || "Contador"}`;
-    GPS.start();
-    if (this.user.papel === "admin" || this.user.papel === "consulta") return this.renderAdmin(m);
-    return this.renderContador(m);
+    if (!this.user) this.renderLogin(m);
+    else if (!this.user.ativo) this.renderPendente(m);
+    else {
+      $("#hdrSub").textContent = `${this.user.nome} · ${PAPEL[this.user.papel] || "Contador"}`;
+      GPS.start();
+      if (this.user.papel === "admin" || this.user.papel === "consulta") await this.renderAdmin(m);
+      else await this.renderContador(m);
+    }
+    if (tok === this._rt) $("#app").replaceChildren(m);
   },
 
   /* ---------- login ---------- */
@@ -506,7 +560,8 @@ const App = {
     this.inv = inv;
     const ck = "inv_cache_" + inv.id;
     try {
-      this.mats = await this.store.listMateriais(centrosDoInv(inv), inv.deposito || null);
+      const base = await this.store.listMateriais(centrosDoInv(inv), (inv.itens && inv.itens.length) ? null : (inv.deposito || null));
+      this.mats = (inv.itens && inv.itens.length) ? mesclarLista(inv.itens, base) : base;
       lsSet(ck, this.mats);
     } catch (e) { this.mats = lsGet(ck, []); if (!this.mats.length) throw e; toast("Sem conexão: usando base salva no aparelho"); }
     this.matIdx = {};
@@ -547,14 +602,14 @@ const App = {
     const tabs = el("div", { class: "tabs" });
     const faltam = res.itens.filter(i => i.status === "nao_contado");
     const tabsDef = [["minhas", "Minhas contagens", "#642AFF"], ["fila", `Itens a contar (${nf(faltam.length)})`, "#0891B2"], ["recont", `Recontagem (${recont.length})`, "#F59E0B"]];
-    this.tab = this.tab && tabsDef.find(t => t[0] === this.tab) ? this.tab : "minhas";
-    tabsDef.forEach(([id, t, c]) => tabs.append(el("button", { class: "pgbtn" + (this.tab === id ? " on" : ""), style: `--tabc:${c}`, onclick: () => { this.tab = id; this.render(); } }, t)));
+    this.tabC = this.tabC && tabsDef.find(t => t[0] === this.tabC) ? this.tabC : "minhas";
+    tabsDef.forEach(([id, t, c]) => tabs.append(el("button", { class: "pgbtn" + (this.tabC === id ? " on" : ""), style: `--tabc:${c}`, onclick: () => { this.tabC = id; this.render(); } }, t)));
     m.append(tabs);
     const box = el("div", { class: "list" });
-    if (this.tab === "minhas") {
+    if (this.tabC === "minhas") {
       if (!minhas.length) box.append(el("div", { class: "empty", text: "Nenhuma leitura ainda. Toque em “Ler código de barras”." }));
       minhas.slice(0, 200).forEach(c => box.append(this.linhaContagem(c, true)));
-    } else if (this.tab === "fila") {
+    } else if (this.tabC === "fila") {
       const tot = res.itens.length;
       const barra = el("div", { style: "height:10px;background:#EFEAFB;border-radius:6px;overflow:hidden" }, el("div", { style: `height:100%;width:${tot ? (100 * (tot - faltam.length) / tot).toFixed(1) : 0}%;background:var(--magenta)` }));
       const busca = el("input", { placeholder: "Buscar código ou descrição", value: this.buscaFila || "" });
@@ -581,7 +636,9 @@ const App = {
     }
     m.append(box);
     const manual = el("button", { class: "btn-g btn-sm", onclick: () => this.digitarCodigo() }, "Digitar código");
-    m.append(el("div", { class: "bar" }, manual));
+    const assinar = el("button", { class: "btn-s btn-sm", onclick: () => this.assinar() }, "✍ Finalizar e assinar");
+    m.append(el("div", { class: "bar" }, manual, minhas.some(c => !c.anulada) ? assinar : ""));
+    this.store.listAssinaturas(this.inv.id).then(as => { const meu = as.filter(a => a.usuario_id === this.user.id).pop(); if (meu) assinar.textContent = `✔ Assinado ${dt(meu.assinado_em)} · assinar de novo`; }).catch(() => {});
     m.append(el("div", { class: "fab" }, el("button", { class: "btn-p btn-big", onclick: () => this.scan() }, "▦  Ler código de barras")));
   },
   linhaContagem(c, podeAnular) {
@@ -610,6 +667,35 @@ const App = {
     }
     await this.store.log(this.user, "anular_contagem", `${c.material} qtd ${c.quantidade} · ${motivo.trim()}`);
     await this.recarregarContagens(); this.render();
+  },
+
+  /* ---------- assinatura do contador ---------- */
+  assinar() {
+    const minhas = this.conts.filter(c => c.usuario_id === this.user.id && !c.anulada);
+    const rodada = minhas.some(c => c.rodada === 2) && !minhas.some(c => c.rodada === 1) ? 2 : minhas.some(c => c.rodada === 2) ? 0 : 1;
+    const cv = el("canvas", { style: "width:100%;height:190px;border:1.5px dashed #B9A8F0;border-radius:12px;background:#fff;touch-action:none;display:block;margin-top:10px" });
+    let tracos = 0, desenhando = false, ctx;
+    const prep = () => { const r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1; cv.width = r.width * d; cv.height = r.height * d; ctx = cv.getContext("2d"); ctx.scale(d, d); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, r.width, r.height); ctx.lineWidth = 2.4; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#170054"; tracos = 0; };
+    const pt = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    cv.addEventListener("pointerdown", e => { desenhando = true; cv.setPointerCapture(e.pointerId); const [x, y] = pt(e); ctx.beginPath(); ctx.moveTo(x, y); });
+    cv.addEventListener("pointermove", e => { if (!desenhando) return; const [x, y] = pt(e); ctx.lineTo(x, y); ctx.stroke(); tracos++; });
+    cv.addEventListener("pointerup", () => { desenhando = false; });
+    const ok = el("button", { class: "btn-p btn-big", style: "margin-top:12px" }, "Assinar");
+    ok.onclick = async () => {
+      if (tracos < 8) return toast("Faça sua assinatura no quadro.");
+      ok.disabled = true;
+      const g = await GPS.fix();
+      const a = { id: uid(), inventario_id: this.inv.id, rodada: rodada || 1, usuario_id: this.user.id, usuario_nome: this.user.nome, assinado_em: new Date().toISOString(), imagem: cv.toDataURL("image/png"), lat: g ? g.lat : null, lng: g ? g.lng : null, qtd_leituras: minhas.length };
+      try { await this.store.addAssinatura(a); } catch (e) { ok.disabled = false; return toast("Não foi possível salvar a assinatura: " + e.message); }
+      await this.store.log(this.user, "assinatura", `${this.inv.nome} · ${minhas.length} leituras`);
+      this.fecharModal(); toast("Assinatura registrada"); this.render();
+    };
+    this.modal(el("h3", { text: "Finalizar e assinar" }),
+      el("p", { class: "note", text: `Você registrou ${minhas.length} leitura(s) neste inventário${rodada === 0 ? " (1ª e 2ª contagem)" : rodada === 2 ? " (2ª contagem)" : ""}. Ao assinar, você confirma que as quantidades foram contadas fisicamente por você. A assinatura vai para o relatório com data, hora e localização.` }),
+      el("div", { class: "matbox" }, el("div", { class: "cod", text: "CONTADOR" }), el("div", { class: "desc", text: this.user.nome }), el("div", { class: "note", text: new Date().toLocaleString("pt-BR") })),
+      cv, el("div", { class: "bar" }, el("button", { class: "btn-g btn-sm", onclick: prep }, "Limpar")), ok,
+      el("button", { class: "btn-g btn-big", style: "margin-top:8px", onclick: () => this.fecharModal() }, "Cancelar"));
+    requestAnimationFrame(prep);
   },
 
   /* ---------- leitura ---------- */
@@ -720,6 +806,13 @@ const App = {
       el("label", { text: `QUANTIDADE CONTADA${mat ? " (" + mat.um + ")" : ""}` }), qtd,
       el("label", { text: "LOCALIZAÇÃO" }), loc,
       el("label", { text: "OBSERVAÇÃO" }), obs,
+      el("div", { style: "display:flex;flex-wrap:wrap;gap:6px;margin-top:8px" }, ...OBS_RAPIDAS.map(t => el("button", { class: "chip c-mg", style: "border:none;padding:7px 11px;font-size:12px;cursor:pointer", onclick: async () => {
+        let txt = t;
+        if (/NF/.test(t)) { const nfn = await pergunta("Número da NF aguardando entrada:"); if (nfn == null) return; txt = `Aguardando entrada NF ${nfn.trim()}`; }
+        const qp = await pergunta(`Quantas unidades estão nesta situação? (deixe vazio se não se aplica)`); if (qp == null) return;
+        const frase = (qp.trim() ? qp.trim() + " " : "") + txt.toLowerCase().replace(/^./, c => qp.trim() ? c : c.toUpperCase()).replace(/ nf /i, " NF ");
+        obs.value = obs.value ? obs.value + "; " + frase : frase;
+      } }, t))),
       salvar, el("button", { class: "btn-g btn-big", style: "margin-top:8px", onclick: () => this.fecharModal() }, "Cancelar"));
     setTimeout(() => qtd.focus(), 150);
   },
@@ -841,14 +934,34 @@ const App = {
     const centro = el("select", {}, ...centros.map(c => el("option", { value: c, selected: ed && ed.centro === c, text: `${nomeC(c)} (${nItens([c])} itens)` })));
     const grupos = {}; centros.forEach(c => { const x = infoC(c).x || "Sem complexo"; (grupos[x] = grupos[x] || []).push(c); });
     const complexo = el("select", {}, ...Object.keys(grupos).sort().map(x => el("option", { value: x, selected: ed && ed.complexo === x, text: `${x} · ${grupos[x].length} centro(s) · ${nItens(grupos[x])} itens` })));
-    let modo = ed && ed.centros && ed.centros.length > 1 ? "complexo" : "centro";
+    let modo = ed && ed.itens && ed.itens.length ? "lista" : ed && ed.centros && ed.centros.length > 1 ? "complexo" : "centro";
+    let lista = ed && ed.itens ? { itens: ed.itens } : null;
+    const arq = el("input", { type: "file", accept: ".xlsx,.xls,.csv", style: "display:none" });
+    const infoLista = el("div", { class: "note", style: "margin-top:6px" });
+    const boxLista = el("div", {}, el("label", { text: "LISTA DO INVENTÁRIO (CÍCLICO)" }),
+      el("p", { class: "note", text: "Formulário de contagem da Auren (ex.: 1a.Contagem Ciclica - C162) ou exportação MI03/MI21/MI24. O app conta só esses itens, na ordem das posições." }),
+      el("div", { class: "bar" }, el("button", { class: "btn-s btn-sm", onclick: () => arq.click() }, "⬆ Selecionar lista")), arq, infoLista);
+    arq.onchange = async () => {
+      const f = arq.files[0]; if (!f) return;
+      try {
+        lista = lerListaInventario(XLSX.read(await f.arrayBuffer(), { type: "array" }));
+        const cs = [...new Set(lista.itens.map(i => i.centro).filter(Boolean))];
+        if (lista.docSap && !docsap.value) docsap.value = lista.docSap;
+        if (!local.dataset.touched) local.value = infoC(cs[0]).x || local.value;
+        if (!nome.value) nome.value = `Cíclico ${infoC(cs[0]).x || cs[0] || ""}${lista.docSap ? " · Doc " + lista.docSap : ""}`;
+        const cur = {}; lista.itens.forEach(i => { cur[i.curva || "–"] = (cur[i.curva || "–"] || 0) + 1; });
+        infoLista.textContent = `✔ ${lista.itens.length} itens · ${cs.map(nomeC).join(" · ")}${lista.docSap ? " · Doc. SAP " + lista.docSap : ""} · Curva ${Object.entries(cur).map(([k, v]) => k + ": " + v).join(", ")}${lista.trocados ? ` · ${lista.trocados} linhas com Centro/Dep. invertidos foram corrigidas` : ""}`;
+        infoLista.style.color = "var(--ok)";
+      } catch (e) { lista = null; infoLista.textContent = "Erro: " + e.message; infoLista.style.color = "var(--risk)"; }
+    };
     const boxCentro = el("div", {}, el("label", { text: "CENTRO" }), centro), boxCpx = el("div", {}, el("label", { text: "COMPLEXO (TODOS OS CENTROS)" }), complexo);
     const listaCpx = el("div", { class: "note", style: "margin-top:6px" });
     const segM = el("div", { class: "seg" });
     const drawModo = () => {
       segM.innerHTML = "";
-      [["centro", "Por centro"], ["complexo", "Por complexo"]].forEach(([v, t]) => segM.append(el("button", { class: modo === v ? "on" : "", onclick: () => { modo = v; drawModo(); } }, t)));
-      boxCentro.classList.toggle("hide", modo !== "centro"); boxCpx.classList.toggle("hide", modo !== "complexo");
+      [["centro", "Por centro"], ["complexo", "Por complexo"], ["lista", "Lista (cíclico)"]].forEach(([v, t]) => segM.append(el("button", { class: modo === v ? "on" : "", onclick: () => { modo = v; drawModo(); } }, t)));
+      boxCentro.classList.toggle("hide", modo !== "centro"); boxCpx.classList.toggle("hide", modo !== "complexo"); boxLista.classList.toggle("hide", modo !== "lista" || !!ed);
+      if (modo === "lista") { listaCpx.textContent = ""; return; }
       listaCpx.textContent = modo === "complexo" ? (grupos[complexo.value] || []).map(nomeC).join(" · ") : (infoC(centro.value).x ? `Complexo: ${infoC(centro.value).x} · ${infoC(centro.value).mun || ""}${infoC(centro.value).uf ? "/" + infoC(centro.value).uf : ""}` : "");
       if (!ed && !local.dataset.touched) local.value = modo === "complexo" ? complexo.value : (infoC(centro.value).x || "");
     };
@@ -865,12 +978,14 @@ const App = {
     const salvar = el("button", { class: "btn-p btn-big", style: "margin-top:14px" }, ed ? "Salvar" : "Criar inventário");
     salvar.onclick = async () => {
       if (!nome.value.trim()) return toast("Dê um nome ao inventário.");
-      if (!centros.length) return toast("Importe a base SAP antes.");
-      const inv = { id: ed ? ed.id : uid(), nome: nome.value.trim(), ...(ed ? { centro: ed.centro, centros: ed.centros || [ed.centro], complexo: ed.complexo || infoC(ed.centro).x || null } : modo === "complexo" ? { centro: grupos[complexo.value][0], centros: grupos[complexo.value], complexo: complexo.value } : { centro: centro.value, centros: [centro.value], complexo: infoC(centro.value).x || null }), deposito: dep.value.trim() || null, local: local.value.trim() || null, doc_sap: docsap.value.trim() || null, status: ed ? ed.status : "aberto", tolerancia: Number(tol.value) || 0, lat: lat.value ? Number(lat.value) : null, lng: lng.value ? Number(lng.value) : null, raio: lat.value ? Number(raio.value) || 300 : null, criado_em: ed ? ed.criado_em : new Date().toISOString(), fechado_em: null };
+      if (modo === "lista" && !ed && !(lista && lista.itens.length)) return toast("Selecione a lista do inventário.");
+      if (modo !== "lista" && !centros.length) return toast("Importe a base SAP antes.");
+      const csL = lista ? [...new Set(lista.itens.map(i => i.centro).filter(Boolean))] : [];
+      const inv = { id: ed ? ed.id : uid(), nome: nome.value.trim(), ...(ed ? { centro: ed.centro, centros: ed.centros || [ed.centro], complexo: ed.complexo || infoC(ed.centro).x || null, itens: ed.itens || null } : modo === "lista" ? { centro: csL[0], centros: csL, complexo: infoC(csL[0]).x || null, itens: lista.itens } : modo === "complexo" ? { centro: grupos[complexo.value][0], centros: grupos[complexo.value], complexo: complexo.value } : { centro: centro.value, centros: [centro.value], complexo: infoC(centro.value).x || null }), deposito: dep.value.trim() || null, local: local.value.trim() || null, doc_sap: docsap.value.trim() || null, status: ed ? ed.status : "aberto", tolerancia: Number(tol.value) || 0, lat: lat.value ? Number(lat.value) : null, lng: lng.value ? Number(lng.value) : null, raio: lat.value ? Number(raio.value) || 300 : null, criado_em: ed ? ed.criado_em : new Date().toISOString(), fechado_em: null };
       try { await this.store.saveInventario(inv); await this.store.log(this.user, ed ? "editar_inventario" : "criar_inventario", `${inv.nome} · ${inv.centro} · tol ${inv.tolerancia}%`); this.fecharModal(); this.render(); toast("Inventário salvo"); } catch (e) { toast("Erro: " + e.message); }
     };
     this.modal(el("h3", { text: ed ? "Editar inventário" : "Novo inventário" }),
-      el("label", { text: "NOME" }), nome, ed ? "" : segM, boxCentro, boxCpx, listaCpx,
+      el("label", { text: "NOME" }), nome, ed ? "" : segM, boxCentro, boxCpx, boxLista, listaCpx,
       el("div", { class: "grid2" }, el("div", {}, el("label", { text: "USINA / LOCAL (TÍTULO DO FORMULÁRIO)" }), local), el("div", {}, el("label", { text: "DOC. INVENTÁRIO SAP" }), docsap)),
       el("div", { class: "grid2" }, el("div", {}, el("label", { text: "DEPÓSITO" }), dep), el("div", {}, el("label", { text: "TOLERÂNCIA (%)" }), tol)),
       el("p", { class: "note", style: "margin-top:6px", text: "Diferença acima da tolerância manda o item para 2ª contagem, feita por outra pessoa." }),
@@ -948,6 +1063,7 @@ const App = {
     if (!window.ExcelJS) return toast("Biblioteca do Excel não carregou. Verifique a conexão.");
     const inv = this.inv, r = consolidar(inv, this.mats, this.conts), k = r.kpi, F = window.FORM_CONFIG || {};
     let aud = []; try { aud = await this.store.listAuditoria(); } catch (_) {}
+    let assin = []; try { assin = await this.store.listAssinaturas(inv.id); } catch (_) {}
     toast("Gerando Excel…");
     const wb = new ExcelJS.Workbook(); wb.creator = this.user.nome; wb.created = new Date();
     const logoId = wb.addImage({ base64: LOGO_COR, extension: "png" });
@@ -993,7 +1109,7 @@ const App = {
       const ws = wb.addWorksheet(nomeAba, { views: [{ showGridLines: false, state: "frozen", ySplit: 9 }],
         pageSetup: { paperSize: 9, orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.5, header: 0.2, footer: 0.2 }, printTitlesRow: "1:9" },
         headerFooter: { oddFooter: "&LPágina &P de &N&CEmitido em " + emitido + "&R" + nomeAba } });
-      ws.columns = [2, 19, 14, 52, 10, 9, 8, 22, 7, 13, 32].map(w => ({ width: w }));
+      ws.columns = [5, 19, 14, 52, 10, 9, 8, 22, 7, 13, 32].map(w => ({ width: w }));
       const titulo = `Formulário de ${rodada === 1 ? "1a" : "2a"}. Contagem - ${inv.local || inv.nome}`;
       const m = (rng, v, opt = {}) => { ws.mergeCells(rng); const c = ws.getCell(rng.split(":")[0]); c.value = v; c.font = { name: "Arial", size: opt.size || 11, bold: opt.bold !== false, color: opt.color ? { argb: opt.color } : undefined }; c.alignment = { vertical: "middle", horizontal: opt.h || "left", indent: opt.h ? 0 : 0.3, wrapText: true }; return c; };
       ws.getRow(1).height = 6;
@@ -1024,26 +1140,41 @@ const App = {
       let itens = r.itens.slice();
       if (rodada === 2) itens = itens.filter(i => i.r2 != null || i.status === "recontar");
       itens.sort((a, b) => { const qa = (rodada === 1 ? a.r1 : a.r2) == null ? 1 : 0, qb = (rodada === 1 ? b.r1 : b.r2) == null ? 1 : 0; const la = [...(info[a.k]?.loc || [])][0] || a.localizacao || "", lb = [...(info[b.k]?.loc || [])][0] || b.localizacao || ""; return qa - qb || (!la - !lb) || la.localeCompare(lb) || String(a.material).localeCompare(String(b.material)); });
+      if (inv.itens && inv.itens.length) itens.sort((a, b) => (Number(a.pos) || 0) - (Number(b.pos) || 0));
       let row = 10;
-      itens.forEach(i => {
+      itens.forEach((i, n) => {
         const x = info[i.k] || { loc: new Set(), obs: new Set() };
         const q = rodada === 1 ? i.r1 : i.r2;
         const loc = [...x.loc].join(" / ") || i.localizacao || "";
         const obs = [...x.obs].join(" · ");
-        const vals = [i.cod_ant || "", Number(i.material) || i.material, i.descricao, i.centro, i.deposito, abc[i.k], loc, i.um, q == null ? null : Number(q), obs];
+        const vals = [i.cod_ant || "", Number(i.material) || i.material, i.descricao, i.centro, i.deposito, i.curva || abc[i.k], loc, i.um, q == null ? null : Number(q), obs];
         const rw = ws.getRow(row); rw.height = 20;
+        const cp = rw.getCell(1); cp.value = i.pos != null ? i.pos : n + 1; cp.font = { name: "Arial", size: 10, bold: true }; cp.alignment = { vertical: "middle", horizontal: "center" };
         vals.forEach((v, j) => { const c = rw.getCell(j + 2); c.value = v; c.font = { name: "Arial", size: 11, bold: j === 4 }; c.border = caixa; c.alignment = { vertical: "middle", horizontal: [1].includes(j) ? "right" : [0, 2, 9].includes(j) ? "left" : "center", wrapText: j === 9, shrinkToFit: j === 2 }; });
         row++;
       });
       if (!itens.length) { ws.mergeCells(`B${row}:K${row}`); ws.getCell(`B${row}`).value = "Nenhum item nesta contagem."; ws.getCell(`B${row}`).alignment = { horizontal: "center" }; row++; }
       ws.autoFilter = { from: { row: 9, column: 2 }, to: { row: row - 1, column: 11 } };
-      // rodapé de assinatura
-      row += 1; const fr = row + 1;
-      ws.getRow(fr).height = 26;
-      const nomes = [...new Set(vivas.filter(c => c.rodada === rodada).map(c => c.usuario_nome))].join(", ");
-      const fc = (ref, v) => { const c = ws.getCell(ref); c.value = v; c.font = { name: "Arial", size: 11, bold: true }; c.alignment = { vertical: "bottom" }; };
-      fc(`B${fr}`, `Data: ${hoje}`); ws.mergeCells(`D${fr}:G${fr}`); fc(`D${fr}`, `Nome: ${nomes || "________________________________"}`);
-      fc(`H${fr}`, "Assinatura:"); ws.mergeCells(`I${fr}:K${fr}`); ws.getCell(`I${fr}`).border = { bottom: fina };
+      // rodapé de assinatura: uma linha por contador da rodada, com a assinatura feita no app
+      row += 1;
+      const quem = [...new Set(vivas.filter(c => c.rodada === rodada).map(c => c.usuario_id))];
+      const ultima = {}; assin.filter(a => (a.rodada || 1) === rodada || (rodada === 1 && !a.rodada)).forEach(a => { ultima[a.usuario_id] = a; });
+      assin.filter(a => !quem.includes(a.usuario_id) && (a.rodada || 1) === rodada).forEach(a => quem.push(a.usuario_id));
+      const linhasAss = quem.length ? quem.map(uidU => ({ a: ultima[uidU] || null, nome: (ultima[uidU] || vivas.find(c => c.usuario_id === uidU) || {}).usuario_nome || "" })) : [{ a: null, nome: "" }];
+      const fc = (ref, v, b = true) => { const c = ws.getCell(ref); c.value = v; c.font = { name: "Arial", size: 11, bold: b }; c.alignment = { vertical: "bottom", wrapText: true }; };
+      let fr = row;
+      linhasAss.forEach(({ a, nome }) => {
+        fr++; ws.getRow(fr).height = a ? 48 : 30;
+        fc(`B${fr}`, `Data: ${a ? new Date(a.assinado_em).toLocaleDateString("pt-BR") : "___ / ____ / _______"}`);
+        ws.mergeCells(`D${fr}:G${fr}`); fc(`D${fr}`, `Nome: ${nome || "________________________________________"}`);
+        fc(`H${fr}`, "Assinatura:"); ws.mergeCells(`I${fr}:K${fr}`); ws.getCell(`I${fr}`).border = { bottom: fina };
+        if (a && a.imagem) {
+          const imgId = wb.addImage({ base64: a.imagem.split(",")[1], extension: "png" });
+          ws.addImage(imgId, { tl: { col: 8.15, row: fr - 1 + 0.05 }, ext: { width: 150, height: 58 } });
+          ws.getCell(`I${fr}`).value = { richText: [{ text: `assinado no app em ${fDH(a.assinado_em)}${a.lat != null ? " · GPS " + Number(a.lat).toFixed(5) + ", " + Number(a.lng).toFixed(5) : ""}`, font: { name: "Arial", size: 7, color: { argb: "FF64748B" } } }] };
+          ws.getCell(`I${fr}`).alignment = { vertical: "bottom", horizontal: "right" };
+        }
+      });
       for (let rr = row; rr <= fr + 1; rr++) { ws.getCell(rr, 2).border = { ...(ws.getCell(rr, 2).border || {}), left: fina }; ws.getCell(rr, 11).border = { ...(ws.getCell(rr, 11).border || {}), right: fina }; }
       for (let cc = 2; cc <= 11; cc++) ws.getCell(fr + 1, cc).border = { ...(ws.getCell(fr + 1, cc).border || {}), bottom: fina };
       ws.pageSetup.printArea = `A1:K${fr + 1}`;
@@ -1066,7 +1197,8 @@ const App = {
     const t = R.addRow(["Resumo do inventário", ""]); t.font = { bold: true, size: 14, color: { argb: NAVY } };
     [["Inventário", inv.nome], ["Usina / local", inv.local || ""], ["Complexo", inv.complexo || infoC(inv.centro).x || ""], ["Doc. inventário SAP", inv.doc_sap || ""], ["Centro(s)", centrosDoInv(inv).join(", ")], ["Empresa(s)", centrosDoInv(inv).map(c => infoC(c).e || c).join(" · ")], ["CNPJ", centrosDoInv(inv).map(c => infoC(c).cnpj).filter(Boolean).join(" · ")], ["Município / UF", [...new Set(centrosDoInv(inv).map(c => infoC(c).mun ? infoC(c).mun + "/" + infoC(c).uf : "").filter(Boolean))].join(" · ")], ["Depósito", inv.deposito || "Todos"], ["Status", inv.status === "aberto" ? "Aberto" : "Encerrado"], ["Tolerância (%)", Number(inv.tolerancia)], ["Execução - início", exTot.ini ? fDH(exTot.ini) : "–"], ["Execução - fim", exTot.fim ? fDH(exTot.fim) : "–"],
       ["Geolocalização (ponto médio das leituras)", exTot.mapa ? { text: exTot.texto, hyperlink: exTot.mapa } : exTot.texto], ["Leituras com GPS", `${exTot.nGps} de ${exTot.n}${exTot.prec != null ? " · precisão média ±" + exTot.prec + " m" : ""}`],
-      ["Emitido em (download do relatório)", emitido], ["Emitido por", this.user.nome], [],
+      ["Emitido em (download do relatório)", emitido], ["Emitido por", this.user.nome],
+      ["Assinaturas no app", [...new Set(assin.map(a => a.usuario_nome))].join(", ") || "nenhuma"], [],
       ["Itens na base", k.total], ["Itens contados (1ª)", k.contados], ["Itens finalizados", k.finalizados], ["Aguardando recontagem", k.recontar], ["Divergências confirmadas", k.divergentes], ["Não contados", k.naoContados],
       ["Acurácia por item", k.acuracia], ["Acurácia financeira", k.acuraciaFin], ["Valor sistema (itens finalizados) R$", k.valorSis], ["Diferença absoluta R$", k.valorAbs], ["Diferença líquida R$", k.valorLiq],
       ["Leituras fora da área", k.foraArea], ["Itens não cadastrados", k.naoCad]].forEach(l => { const rw = R.addRow(l); if (l[0]) rw.getCell(1).font = { bold: true }; });
@@ -1083,6 +1215,14 @@ const App = {
       centrosDoInv(inv).map(c => { const it = r.itens.filter(i => i.centro === c), fin = it.filter(i => i.final != null), ok = fin.filter(i => i.status === "ok" || i.status === "ok_tol").length, f = infoC(c);
         return [c, f.e || "", f.cnpj || "", f.x || "", f.t || "", f.mun || "", f.uf || "", it.length, it.filter(i => i.r1 != null).length, fin.length, fin.length ? ok / fin.length : null, it.filter(i => i.status === "divergente").length, fin.reduce((s2, i) => s2 + (i.difValor || 0), 0)]; }),
       [8, 40, 20, 20, 9, 16, 5, 8, 11, 11, 10, 11, 16], { 11: "0.0%", 13: "#,##0.00" });
+    // carga para o SAP (MI04): uma linha por posição contada
+    const anoDoc = new Date(inv.criado_em).getFullYear();
+    const mi04 = r.itens.filter(i => i.r1 != null).sort((a, b) => (Number(a.pos) || 0) - (Number(b.pos) || 0)).map(i => {
+      const q = i.final != null ? i.final : i.r1; const x = info[i.k] || { obs: new Set() };
+      return [i.doc || inv.doc_sap || "", anoDoc, i.pos != null ? i.pos : "", i.material, i.centro, i.deposito, Number(q), i.um, Number(q) === 0 ? "X" : "", i.status === "recontar" ? "1ª contagem (recontagem pendente)" : i.r2 != null ? "2ª contagem" : "1ª contagem", [...x.obs].join(" · ")];
+    });
+    const wsMI = tabela("Carga MI04", ["Documento inventário", "Exercício", "Item", "Material", "Centro", "Depósito", "Quantidade contada", "UM", "Contagem zero", "Origem", "Observação"], mi04, [20, 10, 7, 12, 8, 9, 16, 6, 13, 30, 40]);
+    if (!inv.doc_sap) wsMI.getCell("A1").note = "Informe o Doc. inventário SAP no cadastro do inventário para preencher esta coluna.";
     tabela("Leituras", ["ID", "Data/hora", "Contador", "Material", "Código lido", "Origem", "Rodada", "Quantidade", "Localização", "Observação", "Latitude", "Longitude", "Precisão (m)", "Fora da área", "Dispositivo", "Anulada", "Motivo anulação", "Anulada por"],
       this.conts.slice().sort((a, b) => a.lido_em.localeCompare(b.lido_em)).map(c => [c.id, new Date(c.lido_em).toLocaleString("pt-BR"), c.usuario_nome, c.material, c.codigo_lido, c.origem, c.rodada, Number(c.quantidade), c.localizacao || "", c.observacao || "", c.lat, c.lng, c.precisao_m, c.fora_area ? "SIM" : "NÃO", c.dispositivo, c.anulada ? "SIM" : "NÃO", c.motivo_anulacao || "", c.anulada_por || ""]),
       [36, 17, 20, 12, 16, 8, 7, 10, 18, 24, 11, 11, 11, 11, 10, 8, 26, 18]);
