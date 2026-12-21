@@ -217,3 +217,8 @@ create policy aud_incluir on public.auditoria for insert to authenticated with c
 
 -- nada apaga contagens, assinaturas ou auditoria pelo aplicativo: erros são anulados com motivo
 grant select on public.vw_resumo_materiais to authenticated;
+
+-- as funções de regra só valem para quem entrou; a do cadastro só roda pelo gatilho
+revoke execute on function public.meu_papel(), public.eh_ativo(), public.eh_admin(), public.novo_usuario() from public, anon;
+revoke execute on function public.novo_usuario() from authenticated;
+grant execute on function public.meu_papel(), public.eh_ativo(), public.eh_admin() to authenticated;
