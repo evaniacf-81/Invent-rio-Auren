@@ -9,8 +9,8 @@
 --  • Para já deixar a equipe pronta, rode depois deste arquivo o bloco de pré-cadastro (e-mail, nome, perfil)
 --    no mesmo SQL Editor. Os e-mails não ficam neste repositório, que é público.
 --  • Quem o administrador pré-cadastrar (aba Usuários › Incluir novo contador, com o e-mail)
---    entra liberado, com o perfil escolhido, ao fazer o "Primeiro acesso" com esse e-mail.
---  • Qualquer outra pessoa fica "Aguardando" até um administrador tocar em Aprovar.
+--    já recebe o perfil escolhido ao fazer o "Primeiro acesso", mas também espera a aprovação.
+--  • Todos ficam "Aguardando" até um administrador tocar em Aprovar (o cadastro não confirma o e-mail).
 -- Perfis: admin (administra tudo), contador (conta), consulta (gestor: só acompanha).
 -- =====================================================================
 
@@ -153,7 +153,7 @@ begin
     coalesce(nullif(new.raw_user_meta_data->>'nome', ''), pre.nome, split_part(new.email, '@', 1)),
     lower(new.email),
     case when primeiro then 'admin' when pre.email is not null then pre.papel else 'contador' end,
-    primeiro or pre.email is not null
+    primeiro -- todos os outros esperam a aprovação de um administrador
   )
   on conflict (id) do nothing;
   if pre.email is not null then delete from public.equipe_previa where email = pre.email; end if;

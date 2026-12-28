@@ -388,7 +388,7 @@ class SupaStore {
     if (String(id).startsWith("previa:")) { const { error } = await this.sb.from("equipe_previa").update({ papel: patch.papel }).eq("email", id.slice(7)); if (error) throw error; return; }
     const { error } = await this.sb.from("perfis").update(patch).eq("id", id); if (error) throw error;
   }
-  async addUser(nome, email, papel) { // pré-cadastro: a pessoa entra liberada ao fazer o "Primeiro acesso" com este e-mail
+  async addUser(nome, email, papel) { // pré-cadastro: define o perfil; a pessoa ainda precisa ser aprovada depois do "Primeiro acesso"
     email = (email || "").trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error("Informe o e-mail que a pessoa vai usar no Primeiro acesso.");
     const { data: ja } = await this.sb.from("perfis").select("id").eq("email", email).maybeSingle();
@@ -572,7 +572,7 @@ const App = {
           else {
             if (!nome.value.trim()) throw new Error("Informe o nome.");
             await this.store.signup(nome.value.trim(), email.value.trim(), senha.value);
-            msg.append(el("div", { class: "alert a-ok", text: "Cadastro enviado. Confirme o e-mail (se pedido) e aguarde o administrador liberar seu acesso." }));
+            msg.append(el("div", { class: "alert a-ok", text: "Cadastro enviado. Avise um administrador para liberar seu acesso." }));
           }
         } catch (e) { msg.append(el("div", { class: "alert a-risk", text: e.message })); }
         go.disabled = false;
@@ -1087,7 +1087,7 @@ const App = {
       box.append(el("div", { class: "card", style: "margin:8px 0" },
         el("h3", { text: "Incluir novo contador" }),
         el("p", { class: "note", text: demo ? "A pessoa incluída aqui já entra liberada, com o perfil escolhido. Para tirar o acesso, toque em Bloquear."
-          : "A pessoa entra liberada, com o perfil escolhido, quando fizer o “Primeiro acesso” com este e-mail. Quem se cadastrar sem estar na lista fica “Aguardando” até um administrador tocar em Aprovar." }),
+          : "A pessoa recebe o perfil escolhido quando fizer o “Primeiro acesso” com este e-mail e fica “Aguardando” até um administrador tocar em Aprovar. Antes de aprovar, confirme com a pessoa que foi ela quem se cadastrou." }),
         el("label", { text: "NOME" }), nome, el("label", { text: "E-MAIL" }), email, el("label", { text: "PERFIL" }), papelN, add));
     }
     us.sort((a, b) => Number(a.ativo) - Number(b.ativo)).forEach(u => {

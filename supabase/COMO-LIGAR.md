@@ -13,7 +13,11 @@ ao painel em tempo real e o acesso de cada pessoa depende da liberação de um a
 1. No projeto, abra **SQL Editor › New query**.
 2. Cole todo o conteúdo de [`banco.sql`](banco.sql) e toque em **Run**. Deve aparecer "Success".
 
-## 3. Endereço do app para o e-mail de confirmação
+## 3. Confirmação por e-mail
+Em **Authentication › Sign In / Providers › Email**, desligue **Confirm email**: o e-mail padrão do Supabase
+só chega a membros da conta. A segurança fica na aprovação do administrador.
+Se um dia ligar a confirmação com SMTP próprio, ajuste também o endereço abaixo.
+
 Em **Authentication › URL Configuration**, coloque em **Site URL** o endereço do app no GitHub Pages
 (o mesmo link que você abre no celular). Assim o link do e-mail de confirmação abre o app.
 
@@ -28,12 +32,10 @@ ou mande para o Claude colocar.
 
 ## 5. Primeiro acesso e equipe
 1. **Equipe pronta (opcional):** depois do `banco.sql`, rode no SQL Editor o bloco de pré-cadastro com os
-   e-mails da equipe (o Claude prepara). Quem estiver nele entra liberado, com o perfil certo.
+   e-mails da equipe (o Claude prepara). Quem estiver nele recebe o perfil certo, mas espera a aprovação.
    Sem o bloco, a primeira pessoa que fizer o **Primeiro acesso** vira **administradora**.
 2. Para incluir mais gente depois, use a aba **Usuários › Incluir novo contador** e pré-cadastre com nome, e-mail e perfil:
    Maiara Lima e João Pio como **Administrador**, Charles Silva como **Contador**.
-3. Cada um faz o **Primeiro acesso** com o e-mail pré-cadastrado e já entra liberado.
-   Quem se cadastrar sem estar na lista fica **Aguardando** até um administrador tocar em **Aprovar**.
+3. Cada um faz o **Primeiro acesso** e fica **Aguardando** até um administrador tocar em **Aprovar**.
+   Antes de aprovar, confirme com a pessoa que foi ela quem se cadastrou.
 
-Observação: o Supabase gratuito envia poucos e-mails de confirmação por hora. Se a confirmação demorar,
-espere um pouco e tente de novo.
